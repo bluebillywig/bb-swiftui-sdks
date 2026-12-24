@@ -148,18 +148,8 @@ public struct BBChannelView: UIViewRepresentable {
         }
         #endif
 
-        // Generate and load HTML
-        let html = BBChannelHTMLGenerator.generateHTML(
-            channelUrl: channelUrl,
-            options: options,
-            initialNavigationState: initialNavigationState
-        )
-
-        // Use CDN domain as baseURL so relative script loads work
-        let baseURL = URL(string: options.bundleUrl ?? "https://cdn.bluebillywig.com")
-        webView.loadHTMLString(html, baseURL: baseURL)
-
         context.coordinator.webView = webView
+        context.coordinator.loadChannelHTML()
 
         // Register with view model
         if let viewModel = viewModel {
@@ -214,7 +204,18 @@ public struct BBChannelView: UIViewRepresentable {
         weak var webView: WKWebView?
         private var isReady = false
         private var commandQueue: [String] = []
+        var queuedCommands: [String] { commandQueue }
 
+        /// Automatic WebView recoveries allowed within 30 s of becoming ready
+        static let maxProcessRecoveries = 3
+        /// A page that stayed ready this long counts as healthy; its death starts a fresh incident
+        static let stableUptime: TimeInterval = 30
+        /// Automatic recoveries in the current incident; stops a crash loop
+        private(set) var processRecoveries = 0
+        /// When the page last reported READY; cleared when the process dies
+        private var readyAt: Date?
+        /// Injectable clock for tests
+        var now: () -> Date = Date.init
 
         init(_ parent: BBChannelView) {
             self.parent = parent
@@ -295,10 +296,11 @@ public struct BBChannelView: UIViewRepresentable {
             block(parent.callbacks)
         }
 
-        private func handleMessage(type: String, payload: [String: Any], requestId: String? = nil) {
+        func handleMessage(type: String, payload: [String: Any], requestId: String? = nil) {
             switch type {
             case "READY":
                 isReady = true
+                readyAt = now()
                 flushCommandQueue()
                 invokeCallback { $0.onReady?() }
                 parent.viewModel?.isReady = true
@@ -519,6 +521,85 @@ public struct BBChannelView: UIViewRepresentable {
                 wv.evaluateJavaScript(js, completionHandler: nil)
             }
             commandQueue.removeAll()
+        }
+
+        /// Generate the channel HTML from the current options and load it.
+        /// Used for the first load and for recovery after the WebView process died.
+        func loadChannelHTML() {
+            let html = BBChannelHTMLGenerator.generateHTML(
+                channelUrl: parent.channelUrl,
+                options: parent.options,
+                initialNavigationState: parent.initialNavigationState
+            )
+
+            // Use CDN domain as baseURL so relative script loads work
+            let baseURL = URL(string: parent.options.bundleUrl ?? "https://cdn.bluebillywig.com")
+            webView?.loadHTMLString(html, baseURL: baseURL)
+        }
+
+        // MARK: WKNavigationDelegate - Process Recovery
+
+        /// iOS kills the WKWebView content process under memory pressure or while the
+        /// view is off-screen. The view stays mounted but blank and no page script runs,
+        /// so reload from fresh HTML and replay the imperatively set tokens.
+        public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            handleProcessTerminated(reason: "content-process-terminated")
+        }
+
+        func handleProcessTerminated(reason: String) {
+            parent.viewModel?.cleanupPendingRequests()
+            isReady = false
+            parent.viewModel?.isReady = false
+            parent.viewModel?.canGoBack = false
+
+            if let readyAt, now().timeIntervalSince(readyAt) >= Self.stableUptime {
+                processRecoveries = 0
+            }
+            readyAt = nil
+
+            let recoverable = processRecoveries < Self.maxProcessRecoveries
+            let message = recoverable
+                ? "WebView process terminated (\(reason)); reloading"
+                : "WebView process terminated repeatedly (\(reason)); giving up"
+            log.error("\(message)")
+            invokeCallback { $0.onError?(BBErrorEvent(
+                code: "WEBVIEW_PROCESS_TERMINATED",
+                message: message,
+                details: BBErrorDetails(reason: reason, recovering: recoverable)
+            )) }
+            guard recoverable else { return }
+            processRecoveries += 1
+
+            queueTokenReplay()
+            loadChannelHTML()
+        }
+
+        /// Reload from fresh HTML with a full crash-loop budget. Unlike `WKWebView.reload()`
+        /// this also works on a view whose content process is gone, and replays the tokens.
+        func reloadFromFreshHTML() {
+            parent.viewModel?.cleanupPendingRequests()
+            isReady = false
+            parent.viewModel?.isReady = false
+            parent.viewModel?.canGoBack = false
+            processRecoveries = 0
+            readyAt = nil
+            queueTokenReplay()
+            loadChannelHTML()
+        }
+
+        /// Queued commands run when the new page reports READY. Drop stale ones;
+        /// tokens set through the view model are rebuilt from `options` only.
+        private func queueTokenReplay() {
+            commandQueue.removeAll()
+            guard let vm = parent.viewModel else { return }
+            if let jwt = vm.runtimeJwt {
+                let val = jwt.map { "'\(vm.safeJSString($0))'" } ?? "null"
+                commandQueue.append("window.__bbChannelSetJwt(\(val))")
+            }
+            if let token = vm.runtimeRpcToken {
+                let val = token.map { "'\(vm.safeJSString($0))'" } ?? "null"
+                commandQueue.append("window.__bbChannelSetRpcToken(\(val))")
+            }
         }
 
         // MARK: WKNavigationDelegate - URL Filtering

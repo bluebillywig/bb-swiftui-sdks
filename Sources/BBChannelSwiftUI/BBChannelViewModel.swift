@@ -107,14 +107,46 @@ public class BBChannelViewModel: ObservableObject {
 
     // MARK: - Authentication
 
-    /// Update the JWT token for authenticated content
+    /// Update (or clear, with `nil`) the JWT token for authenticated content. The
+    /// channel uses it for its next requests.
+    ///
+    /// `BBChannelWithPlayerView`'s native player follows it too. A shown player that
+    /// was built without a token, or that failed (e.g. an expired token ended on
+    /// embed_failed), is rebuilt with it right away, unless it is casting. Otherwise a
+    /// playing clip is not interrupted; the new token applies when the player is next
+    /// rebuilt: on a clip switch (which rebuilds even while casting, ending the cast),
+    /// on a reopen after Back, or on a tap on the same clip after it failed (not while
+    /// casting). An open modal player keeps its token until it is presented again.
     public func setJwt(_ jwt: String?) {
+        runtimeJwt = .some(jwt)
+        runtimeJwtChanges += 1
         let val = jwt.map { "'\(safeJSString($0))'" } ?? "null"
         evaluateJS("window.__bbChannelSetJwt(\(val))")
     }
 
+    /// The value last passed to ``setJwt(_:)``: `nil` until `setJwt` is called, then
+    /// `.some(token)` — `.some(nil)` after `setJwt(nil)`, which clears the token.
+    /// Apps read it through ``BBNativePlayerJwt``.
+    internal private(set) var runtimeJwt: String?? = nil
+
+    /// Bumped by every ``setJwt(_:)``, after ``runtimeJwt`` is set: observers of
+    /// `$runtimeJwtChanges` (willSet) already read the new token. A stable
+    /// `Published.Publisher`, so `.onReceive` doesn't re-subscribe per body update.
+    @Published internal private(set) var runtimeJwtChanges = 0
+
+    /// The JWT for a native player: the runtime token if ``setJwt(_:)`` was called
+    /// (`nil` after `setJwt(nil)`), else `fallback` (normally `options.jwt`).
+    func playerJwt(fallback: String?) -> String? {
+        resolvePlayerJwt(runtime: runtimeJwt, fallback: fallback)
+    }
+
+    /// The value last passed to ``setRpcToken(_:)`` (same `nil` / `.some` semantics as
+    /// ``runtimeJwt``). Replayed after a WebView process recovery.
+    internal private(set) var runtimeRpcToken: String?? = nil
+
     /// Update the RPC token for authenticated content
     public func setRpcToken(_ token: String?) {
+        runtimeRpcToken = .some(token)
         let val = token.map { "'\(safeJSString($0))'" } ?? "null"
         evaluateJS("window.__bbChannelSetRpcToken(\(val))")
     }
@@ -215,9 +247,10 @@ public class BBChannelViewModel: ObservableObject {
 
     // MARK: - Reload
 
-    /// Reload the WebView
+    /// Reload the channel from fresh HTML and restart the crash-loop budget.
+    /// Tokens set via `setJwt` / `setRpcToken` are replayed after the next READY.
     public func reload() {
-        coordinator?.webView?.reload()
+        coordinator?.reloadFromFreshHTML()
     }
 
     // MARK: - Internal
@@ -307,7 +340,7 @@ public class BBChannelViewModel: ObservableObject {
         coordinator.evaluateJS(js)
     }
 
-    private func safeJSString(_ s: String) -> String {
+    func safeJSString(_ s: String) -> String {
         s.replacingOccurrences(of: "\\", with: "\\\\")
          .replacingOccurrences(of: "\0", with: "\\0")
          .replacingOccurrences(of: "'", with: "\\'")

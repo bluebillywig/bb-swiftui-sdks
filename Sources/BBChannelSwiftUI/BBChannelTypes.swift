@@ -204,10 +204,37 @@ public struct BBMediaInfo: Codable, Sendable {
 public struct BBErrorEvent: Codable, Sendable {
     public var code: String
     public var message: String
+    /// Extra context, set for `WEBVIEW_PROCESS_TERMINATED`; `nil` for page-reported errors
+    public var details: BBErrorDetails?
 
-    public init(code: String, message: String) {
+    public init(code: String, message: String, details: BBErrorDetails? = nil) {
         self.code = code
         self.message = message
+        self.details = details
+    }
+
+    private enum CodingKeys: String, CodingKey { case code, message, details }
+
+    /// Page-reported errors may carry `details` of any shape; one that is not a
+    /// ``BBErrorDetails`` must not drop the whole error, so it decodes to `nil`.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        code = try c.decode(String.self, forKey: .code)
+        message = try c.decode(String.self, forKey: .message)
+        details = try? c.decodeIfPresent(BBErrorDetails.self, forKey: .details)
+    }
+}
+
+/// Context for a `WEBVIEW_PROCESS_TERMINATED` error (mirrors RN `details`)
+public struct BBErrorDetails: Codable, Sendable, Equatable {
+    /// Why the WebView stopped, e.g. `content-process-terminated`
+    public var reason: String
+    /// Whether the SDK is reloading the channel automatically (`false` once it gives up)
+    public var recovering: Bool
+
+    public init(reason: String, recovering: Bool) {
+        self.reason = reason
+        self.recovering = recovering
     }
 }
 

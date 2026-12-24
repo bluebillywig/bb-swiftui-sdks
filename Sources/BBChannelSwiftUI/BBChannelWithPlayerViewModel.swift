@@ -1,4 +1,3 @@
-#if canImport(BBNativePlayerKit_SwiftUI)
 import SwiftUI
 import BBNativePlayerKit_SwiftUI
 import os.log
@@ -14,8 +13,10 @@ public class BBChannelWithPlayerViewModel: ObservableObject {
     /// The underlying channel ViewModel (navigation, auth, player control)
     @Published public var channelVM = BBChannelViewModel()
 
-    /// Native player state
-    @Published public var nativePlayerState = BBPlayerState()
+    /// Native player state. Replaced by a new instance on every JWT rebuild of the
+    /// inline player, so don't hold on to it or to its publishers: observe
+    /// `$nativePlayerState`, or read it from the view model each time.
+    @Published public internal(set) var nativePlayerState = BBPlayerState()
 
     /// Whether the inline native player is currently visible
     @Published public var isPlayerVisible = false
@@ -26,6 +27,11 @@ public class BBChannelWithPlayerViewModel: ObservableObject {
 
     /// Current media info for the playing content
     @Published public var currentMedia: BBMediaInfo?
+
+    /// Media the inline player was last asked to play. Unlike `currentMedia` it is not
+    /// replaced by a modal play, so the inline player survives a modal (hidden, paused).
+    /// nil once the inline player is destroyed.
+    @Published var inlineMedia: BBMediaInfo?
 
     /// Player lifecycle state
     @Published public var playerState: BBChannelPlayerState = .idle
@@ -40,12 +46,16 @@ public class BBChannelWithPlayerViewModel: ObservableObject {
         nativePlayerState.destroy()
         isPlayerVisible = false
         currentMedia = nil
+        inlineMedia = nil
         playerState = .idle
     }
 
-    /// Hide player without destroying (for reuse on next detail page)
+    /// Hide player without destroying (for reuse on next detail page).
+    /// Skips unload when casting — Cast playback should continue when navigating back (matches RN).
     public func hidePlayer() {
-        nativePlayerState.unload()
+        if !nativePlayerState.isCasting {
+            nativePlayerState.unload()
+        }
         isPlayerVisible = false
         playerState = .idle
     }
@@ -53,6 +63,9 @@ public class BBChannelWithPlayerViewModel: ObservableObject {
     /// Called by `BBChannelWithPlayerView` when the UIKit modal player is dismissed.
     /// Resets the modal-related state so consumers observing the VM see the modal go away.
     public func modalPlayerDidDismiss() {
+        // The modal VC can be released after an inline play already took over — don't
+        // wipe that inline player's state.
+        guard isModalPlayer else { return }
         isModalPlayer = false
         isPlayerVisible = false
         currentMedia = nil
@@ -65,7 +78,7 @@ public class BBChannelWithPlayerViewModel: ObservableObject {
         nativePlayerState.destroy()
         isPlayerVisible = false
         currentMedia = nil
+        inlineMedia = nil
         playerState = .idle
     }
 }
-#endif

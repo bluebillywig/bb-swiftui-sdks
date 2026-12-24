@@ -23,6 +23,8 @@ public struct BBPlayerOptions: @unchecked Sendable {
     public var consentCmpVersion: Int?
     public var adsystemPpid: String?
     public var adsystemBuid: String?
+    /// The app's Adobe Experience Cloud ID (38 digits), from `Identity.getExperienceCloudId`, for the player's Adobe media tracking.
+    public var adobeAnalyticsEcid: String?
     /// Custom parameters to add to ad tag URLs. Keys should NOT include the "adTagUrlParam_" prefix.
     public var adTagUrlParams: [String: String]?
     /// Escape hatch for custom or undocumented options. Typed properties take precedence.
@@ -48,6 +50,7 @@ public struct BBPlayerOptions: @unchecked Sendable {
         consentCmpVersion: Int? = nil,
         adsystemPpid: String? = nil,
         adsystemBuid: String? = nil,
+        adobeAnalyticsEcid: String? = nil,
         adTagUrlParams: [String: String]? = nil,
         custom: [String: Any]? = nil
     ) {
@@ -69,6 +72,7 @@ public struct BBPlayerOptions: @unchecked Sendable {
         self.consentCmpVersion = consentCmpVersion
         self.adsystemPpid = adsystemPpid
         self.adsystemBuid = adsystemBuid
+        self.adobeAnalyticsEcid = adobeAnalyticsEcid
         self.adTagUrlParams = adTagUrlParams
         self.custom = custom
     }
@@ -95,6 +99,7 @@ public struct BBPlayerOptions: @unchecked Sendable {
         if let consentCmpVersion { dict["consent_cmpVersion"] = consentCmpVersion }
         if let adsystemPpid { dict["adsystem_ppid"] = adsystemPpid }
         if let adsystemBuid { dict["adsystem_buid"] = adsystemBuid }
+        if let adobeAnalyticsEcid { dict["adobeAnalytics_ecid"] = adobeAnalyticsEcid }
         if let adTagUrlParams {
             for (k, v) in adTagUrlParams {
                 dict["adTagUrlParam_\(k)"] = v
